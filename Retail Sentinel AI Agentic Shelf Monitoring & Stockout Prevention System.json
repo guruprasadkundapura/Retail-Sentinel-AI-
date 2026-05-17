@@ -1,0 +1,677 @@
+{
+  "name": "Retail Sentinel AI Agentic Shelf Monitoring & Stockout Prevention System",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 4
+            }
+          ]
+        },
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1jUuFVno-CuDBeSNgrhzELJerUNdQhmLgNhYd_efPb2Q/edit?gid=0#gid=0",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Inventory",
+          "mode": "name"
+        },
+        "event": "rowAdded",
+        "options": {}
+      },
+      "id": "39227bff-c7a7-454f-a34f-584287b47cd8",
+      "name": "Google Sheets Trigger",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2560,
+        -96
+      ],
+      "credentials": {
+        "googleSheetsTriggerOAuth2Api": {
+          "id": "O3XNpNrmAgx04P82",
+          "name": "Google Sheets Trigger account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond_1",
+              "leftValue": "={{ $json[\"stock_quantity\"] }}",
+              "rightValue": 10,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            },
+            {
+              "id": "cond_2",
+              "leftValue": "={{ $json[\"stock_quantity\"] }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "1621be17-f784-49fa-b634-1a24322ea3c6",
+      "name": "Filter — Flag Stock Issues",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [
+        -2320,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.amazon.com/s?k={{ encodeURIComponent($json[\"product_name\"]) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            },
+            {
+              "name": "Accept-Language",
+              "value": "en-US,en;q=0.9"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "cf9f3257-104f-4a87-888b-2285139bc285",
+      "name": "HTTP Request — Scrape Competitor Price",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2080,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the Amazon HTML from current node\nconst html = $input.first().json.data || '';\n\n// Extract price\nconst priceMatch = html.match(/\\$([\\d,]+\\.?\\d{0,2})/);\nconst competitorPrice = priceMatch ? parseFloat(priceMatch[1].replace(',','')) : 99.99;\n\n// Get original data from the Filter node (2 nodes back)\nconst original = $('Filter — Flag Stock Issues').first().json;\n\nreturn [{\n  json: {\n    product_name: original.product_name,\n    sku: original.sku,\n    stock_quantity: original.stock_quantity,\n    our_price: original.our_price,\n    category: original.category,\n    supplier_name: original.supplier_name,\n    supplier_email: original.supplier_email,\n    reorder_qty: original.reorder_qty,\n    shopify_product_id: original.shopify_product_id,\n    last_reorder_date: original.last_reorder_date,\n    competitor_price: competitorPrice\n  }\n}];"
+      },
+      "id": "4f656d26-ff74-443a-9abd-129fb5ae6878",
+      "name": "Code — Extract Competitor Price",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1840,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+	      "value": "Bearer YOUR_GROQ_API_KEY"            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"model\": \"llama-3.3-70b-versatile\",\n  \"temperature\": 0.3,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"You are an expert US retail pricing and inventory strategist.\\n\\nProduct data:\\n- Product: {{ $json.product_name }}\\n- SKU: {{ $json.sku }}\\n- Current Stock: {{ $json.stock_quantity }} units\\n- Our Price: ${{ $json.our_price }}\\n- Competitor Price: ${{ $json.competitor_price }}\\n- Category: {{ $json.category }}\\n- Supplier Name: {{ $json.supplier_name }}\\n- Supplier Email: {{ $json.supplier_email }}\\n- Reorder Quantity: {{ $json.reorder_qty }}\\n\\nRespond ONLY with valid JSON, no markdown, no extra text:\\n{\\\"situation\\\": \\\"overstock or stockout or healthy\\\", \\\"urgency\\\": \\\"high or medium or low\\\", \\\"recommended_discount_pct\\\": 0, \\\"new_recommended_price\\\": 0, \\\"reasoning\\\": \\\"one sentence\\\", \\\"reorder_email_subject\\\": \\\"subject line\\\", \\\"reorder_email_body\\\": \\\"full email body\\\", \\\"slack_summary\\\": \\\"one line summary\\\"}\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "e1e96fc8-6168-4a1b-a311-a7e582151d5e",
+      "name": "HTTP Request — Groq AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -1360,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst item = items[0].json;\n\n// Get AI response\nconst raw = item.choices?.[0]?.message?.content || '{}';\n\nlet parsed;\ntry {\n  const cleaned = raw.replace(/```json|```/gi, '').trim();\n  parsed = JSON.parse(cleaned);\n} catch(e) {\n  parsed = {\n    situation: 'stockout',\n    urgency: 'high',\n    recommended_discount_pct: 0,\n    new_recommended_price: 0,\n    reasoning: 'Parse error: ' + e.message,\n    reorder_email_subject: 'Reorder needed',\n    reorder_email_body: 'Please reorder stock.',\n    slack_summary: 'Stockout detected'\n  };\n}\n\n// Pull original product data from Code node\nconst original = $('Code — Extract Competitor Price').first().json;\n\nreturn [{\n  json: {\n    product_name: original.product_name,\n    sku: original.sku,\n    stock_quantity: original.stock_quantity,\n    our_price: original.our_price,\n    category: original.category,\n    supplier_name: original.supplier_name,\n    supplier_email: original.supplier_email,\n    reorder_qty: original.reorder_qty,\n    shopify_product_id: original.shopify_product_id,\n    last_reorder_date: original.last_reorder_date,\n    competitor_price: original.competitor_price,\n    ai: parsed\n  }\n}];"
+      },
+      "id": "55be3258-f112-4a52-9f57-55b89009319d",
+      "name": "Code — Parse AI JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "route_overstock",
+              "leftValue": "={{ $json[\"ai\"][\"situation\"] }}",
+              "rightValue": "overstock",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e568286c-f2b8-41eb-873b-e7f6a6743706",
+      "name": "IF — Overstock vs Stockout",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -880,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "guruprasadkundapura@gmail.com",
+        "subject": "==🟡 STOCKOUT ALERT: {{ $json.product_name }} — Reorder Sent to {{ $json.supplier_name }}",
+        "message": "==<h2>🏪 AI Shelf Doctor — Stockout Alert</h2>\n<p><b>Product:</b> {{ $json.product_name }}</p>\n<p><b>SKU:</b> {{ $json.sku }}</p>\n<p><b>Current Stock:</b> {{ $json.stock_quantity }} units ⚠️ LOW</p>\n<hr/>\n<h3>✅ Action Taken</h3>\n<p>Reorder email automatically sent to <b>{{ $json.supplier_name }}</b></p>\n<p><b>Supplier Email:</b> {{ $json.supplier_email }}</p>\n<p><b>Reorder Qty:</b> {{ $json.reorder_qty }} units</p>\n<p><b>AI Reasoning:</b> {{ $json.ai.reasoning }}</p>",
+        "options": {
+          "senderName": "AI Shelf Doctor"
+        }
+      },
+      "id": "059474ef-2684-4d35-9edc-2d2e468b0e95",
+      "name": "Gmail — Overstock Owner Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        -240
+      ],
+      "webhookId": "dbaa5fa1-f30f-47b7-8871-d72cfd600ff0",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "wv83rpaAwXQNxfMo",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "=guruprasadkundapura@gmail.com",
+        "subject": "={{ $json.ai.reorder_email_subject }}",
+        "emailType": "text",
+        "message": "={{ $json.ai.reorder_email_body }}",
+        "options": {
+          "senderName": "AI Shelf Doctor — Retail Fix Store"
+        }
+      },
+      "id": "6ad9c6e8-3196-48bf-86f9-24609cbbf62a",
+      "name": "Gmail — Reorder Email to Supplier",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        48
+      ],
+      "webhookId": "13297852-4f48-4ff2-8115-112c655c4ecd",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "wv83rpaAwXQNxfMo",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "guruprasadkundapura@gmail.com",
+        "subject": "==🟡 STOCKOUT ALERT: {{ $('Code — Parse AI JSON').first().json.product_name }} — Reorder Sent!",
+        "message": "==<h2>🏪 AI Shelf Doctor — Stockout Alert</h2>\n<p><b>Product:</b> {{ $('Code — Parse AI JSON').first().json.product_name }}</p>\n<p><b>SKU:</b> {{ $('Code — Parse AI JSON').first().json.sku }}</p>\n<p><b>Current Stock:</b> {{ $('Code — Parse AI JSON').first().json.stock_quantity }} units ⚠️ LOW</p>\n<hr/>\n<h3>✅ Action Taken</h3>\n<p>Reorder email automatically sent to <b>{{ $('Code — Parse AI JSON').first().json.supplier_name }}</b></p>\n<p><b>Supplier Email:</b> {{ $('Code — Parse AI JSON').first().json.supplier_email }}</p>\n<p><b>Reorder Qty:</b> {{ $('Code — Parse AI JSON').first().json.reorder_qty }} units</p>\n<p><b>AI Reasoning:</b> {{ $('Code — Parse AI JSON').first().json.ai.reasoning }}</p>",
+        "options": {
+          "senderName": "AI Shelf Doctor"
+        }
+      },
+      "id": "f62e43d8-75cf-4326-ac27-4bc7f6c990ff",
+      "name": "Gmail — Stockout Owner Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        48
+      ],
+      "webhookId": "ffd4b22a-8be8-4c21-9c8b-ef91c8e716d6",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "wv83rpaAwXQNxfMo",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1jUuFVno-CuDBeSNgrhzELJerUNdQhmLgNhYd_efPb2Q/edit?gid=173562391#gid=173562391",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Action Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {
+            "product_name": "=",
+            "sku": "=",
+            "stock_quantity": "=",
+            "our_price": "=",
+            "category": "=",
+            "supplier_name": "=",
+            "supplier_email": "=",
+            "reorder_qty": "=",
+            "shopify_product_id": "=",
+            "last_reorder_date": "="
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "product_name",
+              "displayName": "product_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "sku",
+              "displayName": "sku",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "stock_quantity",
+              "displayName": "stock_quantity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "our_price",
+              "displayName": "our_price",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "category",
+              "displayName": "category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "supplier_name",
+              "displayName": "supplier_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "supplier_email",
+              "displayName": "supplier_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "reorder_qty",
+              "displayName": "reorder_qty",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "shopify_product_id",
+              "displayName": "shopify_product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "last_reorder_date",
+              "displayName": "last_reorder_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "threadId",
+              "displayName": "threadId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "labelIds",
+              "displayName": "labelIds",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "83b6b418-58f7-4832-94b8-cbe3cf657f3c",
+      "name": "Google Sheets — Log Action",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        464,
+        -96
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "MGU2hXNnV1mFvX5U",
+          "name": "Google Sheets account 3"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "mergeByPosition",
+        "options": {}
+      },
+      "id": "71ac3fb1-0da7-4ad0-af1c-703a6c37f322",
+      "name": "Merge — Stock + Price Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [
+        -1600,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const original = $('Code — Parse AI JSON').first().json;\nreturn [{ json: original }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -192,
+        48
+      ],
+      "id": "eaa85460-ac90-4468-9034-cf978c334aeb",
+      "name": "Fix — Get Product Data"
+    },
+    {
+      "parameters": {
+        "jsCode": "const original = $('Code — Parse AI JSON').first().json;\nreturn [{ json: original }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -432,
+        -240
+      ],
+      "id": "26d416ea-abd4-484d-9e9a-6f7478e882c2",
+      "name": "Overstock"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Google Sheets Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter — Flag Stock Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter — Flag Stock Issues": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request — Scrape Competitor Price",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request — Scrape Competitor Price": {
+      "main": [
+        [
+          {
+            "node": "Code — Extract Competitor Price",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code — Extract Competitor Price": {
+      "main": [
+        [
+          {
+            "node": "Merge — Stock + Price Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request — Groq AI": {
+      "main": [
+        [
+          {
+            "node": "Code — Parse AI JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code — Parse AI JSON": {
+      "main": [
+        [
+          {
+            "node": "IF — Overstock vs Stockout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Overstock vs Stockout": {
+      "main": [
+        [
+          {
+            "node": "Gmail — Overstock Owner Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail — Reorder Email to Supplier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail — Overstock Owner Alert": {
+      "main": [
+        [
+          {
+            "node": "Overstock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail — Reorder Email to Supplier": {
+      "main": [
+        [
+          {
+            "node": "Gmail — Stockout Owner Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail — Stockout Owner Alert": {
+      "main": [
+        [
+          {
+            "node": "Fix — Get Product Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets — Log Action": {
+      "main": [
+        []
+      ]
+    },
+    "Merge — Stock + Price Data": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request — Groq AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fix — Get Product Data": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets — Log Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Overstock": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets — Log Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "620554d2-ad5c-4c67-ae22-a4e9caaa9921",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "d463bc361a7389c26271e9bb6fdf0e737f0eef69e9a6d00e289d0c953e419938"
+  },
+  "id": "qYs1Ds7G02vf5yfo",
+  "tags": []
+}
